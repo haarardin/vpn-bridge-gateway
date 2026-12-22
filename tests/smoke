@@ -32,7 +32,7 @@ podman exec "$peer" bash -ec '
     ip link set test0 up'
 cat >"$tmp/client.conf" <<PROFILE
 [Interface]
-Address = 10.72.0.2/24
+Address = 10.72.0.2/32
 PrivateKey = $(podman exec "$peer" cat /tmp/client)
 [Peer]
 PublicKey = $(podman exec "$peer" wg show test0 public-key)
@@ -55,7 +55,7 @@ for mode in all vpn_only allow_only; do
     esac
     ./gateway run --name "$gw" --network "$net" --vpn wireguard --config "$tmp/client.conf" \
         --socks5 31080 --http 38080 "${opt[@]}"
-    if command -v tcpdump >/dev/null; then
+    if [[ ${TRACE:-0} == 1 ]]; then
         nsenter -t "$(podman inspect -f '{{.State.Pid}}' "$gw")" -n tcpdump -l -ni any 'tcp or udp port 51111' &
         sleep .2
     fi
@@ -63,7 +63,7 @@ for mode in all vpn_only allow_only; do
     [[ $(request 10.72.0.1) == tunnel ]]
     for proxy in socks5h://127.0.0.1:31080 http://127.0.0.1:38080; do
         echo "Testing $proxy"
-        [[ $(curl -vfsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
+        [[ $(curl -fsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
     done
     if [[ $mode != all ]]; then [[ $(request "$peer_ip") == tunnel ]]; fi
     # Check within one exec before the watchdog shuts down the gateway.
@@ -76,4 +76,17 @@ for mode in all vpn_only allow_only; do
     jobs -pr | xargs -r kill || true
     podman rm -f "$gw"
 done
+# Exercise the official userspace interfaces without contacting a provider.
+./gateway run --name "$gw" --vpn amneziawg --config "$tmp/client.conf" --http 38080
+podman exec "$gw" awg show vpn0 public-key
+podman rm -f "$gw"
+cat >"$tmp/reality.json" <<'JSON'
+{"protocol":"vless","settings":{"vnext":[{"address":"192.0.2.2","port":443,
+"users":[{"id":"4da6c022-de47-4194-86f3-44878df54f6b","encryption":"none"}]}]},
+"streamSettings":{"network":"tcp","security":"reality","realitySettings":{
+"fingerprint":"chrome","serverName":"example.org","shortId":"ab",
+"password":"c3R1YndpdGhvdXRyZWFscHJvdmlkZXJjcmVkZW50aWE"}}}
+JSON
+./gateway run --name "$gw" --vpn vless --config "$tmp/reality.json" --http 38080
+podman exec "$gw" ip -4 addr show vpn0
 echo 'Gateway smoke test passed'

@@ -65,11 +65,7 @@ install_policy() {
             [[ $lan =~ ^[a-zA-Z0-9_.-]+$ && $lan != wan0 ]] || die 'invalid client interface'
             { echo 'delete table ip gateway'; rules | sed "s/\"lan0\"/\"$lan\"/g"; } | nft -f -
         fi
-        # Netavark installs the same static route on every member, including us.
-        if ip route show default dev "$lan" | grep -q "via $address "; then
-            ip route del default via "$address" dev "$lan" metric 500
-        fi
-        ip route show default dev wan0 | grep -q default || die 'no uplink'
-
+        # Netavark removes its metric-500 route on teardown.
+        ip -4 route get 192.0.2.1 | grep -q 'dev wan0' || die 'uplink must be preferred'
     fi
 }
