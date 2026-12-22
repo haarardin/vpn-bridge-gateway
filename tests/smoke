@@ -13,6 +13,7 @@ cleanup() {
         podman exec "$gw" ip -4 route show table all || true
         podman exec "$gw" wg show vpn0 transfer || true
     fi
+    jobs -pr | xargs -r kill || true
     podman rm -f "$peer-http" "$gw" "$peer" >/dev/null 2>&1 || true
     podman network rm "$net" >/dev/null 2>&1 || true
     rm -rf "$tmp"
@@ -54,11 +55,15 @@ for mode in all vpn_only allow_only; do
     esac
     ./gateway run --name "$gw" --network "$net" --vpn wireguard --config "$tmp/client.conf" \
         --socks5 31080 --http 38080 "${opt[@]}"
+    if command -v tcpdump >/dev/null; then
+        nsenter -t "$(podman inspect -f '{{.State.Pid}}' "$gw")" -n tcpdump -l -ni any 'tcp or udp port 51111' &
+        sleep .2
+    fi
     echo "Testing client network"
     [[ $(request 10.72.0.1) == tunnel ]]
     for proxy in socks5h://127.0.0.1:31080 http://127.0.0.1:38080; do
         echo "Testing $proxy"
-        [[ $(curl -fsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
+        [[ $(curl -vfsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
     done
     if [[ $mode != all ]]; then [[ $(request "$peer_ip") == tunnel ]]; fi
     # Check within one exec before the watchdog shuts down the gateway.
@@ -68,6 +73,7 @@ for mode in all vpn_only allow_only; do
         ip route show table 142 | grep -q "unreachable default"
         ! ip route get 10.72.0.1 mark 42'
 
+    jobs -pr | xargs -r kill || true
     podman rm -f "$gw"
 done
 echo 'Gateway smoke test passed'

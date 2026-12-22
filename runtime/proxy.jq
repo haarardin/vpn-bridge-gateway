@@ -7,5 +7,5 @@ def listener($protocol; $port):
     (if $socks != "" then listener("socks";($socks|tonumber)) else empty end),
     (if $http != "" then listener("http";($http|tonumber)) else empty end)
   ],
-  outbounds:[{protocol:"freedom",settings:{domainStrategy:"ForceIPv4"}}]
+  outbounds:[{protocol:"freedom",streamSettings:{sockopt:{domainStrategy:"ForceIPv4"}}}]
 }

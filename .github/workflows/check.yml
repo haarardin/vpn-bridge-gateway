@@ -13,4 +13,5 @@ jobs:
       - run: tests/check
       - run: sudo modprobe wireguard && sudo podman version
       - run: sudo ./gateway build
+      - run: command -v tcpdump || (sudo apt-get update && sudo apt-get install -y tcpdump)
       - run: sudo tests/smoke
