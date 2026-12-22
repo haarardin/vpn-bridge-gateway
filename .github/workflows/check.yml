@@ -13,4 +13,4 @@ jobs:
       - run: tests/check
       - run: sudo modprobe wireguard && sudo podman version
       - run: sudo ./gateway build
-      - run: sudo TRACE=1 tests/smoke
+      - run: sudo tests/smoke

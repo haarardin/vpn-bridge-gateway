@@ -19,7 +19,7 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-podman run -d --name "$peer" --network bridge --cap-add NET_ADMIN \
+podman run -d --name "$peer" --device /dev/net/tun --network bridge --cap-add NET_ADMIN \
     --entrypoint sleep "$image" infinity
 peer_ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$peer")
 podman exec "$peer" bash -ec '
@@ -65,7 +65,10 @@ for mode in all vpn_only allow_only; do
         echo "Testing $proxy"
         [[ $(curl -fsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
     done
-    if [[ $mode != all ]]; then [[ $(request "$peer_ip") == tunnel ]]; fi
+    if [[ $mode != all ]]; then
+        [[ $(request "$peer_ip") == tunnel ]]
+        [[ $(curl -fsS --noproxy '' --proxy http://127.0.0.1:38080 --max-time 5 "http://$peer_ip:8888/") == tunnel ]]
+    fi
     # Check within one exec before the watchdog shuts down the gateway.
     podman exec "$gw" bash -ec '
         ip route get 10.72.0.1 mark 42 | grep -q vpn0
@@ -76,6 +79,47 @@ for mode in all vpn_only allow_only; do
     jobs -pr | xargs -r kill || true
     podman rm -f "$gw"
 done
+# Create a throwaway CA and mutually authenticated OpenVPN endpoints.
+echo 'Testing OpenVPN'
+(
+    cd "$tmp"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+        -days 1 -subj /CN=test-ca -keyout ca.key -out ca.crt
+    for role in server client; do
+        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -subj "/CN=$role" -keyout "$role.key" -out "$role.csr"
+        printf 'keyUsage=digitalSignature,keyAgreement\nextendedKeyUsage=%sAuth\n' "$role" > extensions
+        openssl x509 -req -in "$role.csr" -CA ca.crt -CAkey ca.key -CAcreateserial \
+            -days 1 -extfile extensions -out "$role.crt"
+    done
+    for item in ca.crt server.crt server.key; do podman cp "$item" "$peer:/tmp/$item"; done
+    cat >client.ovpn <<PROFILE
+client
+dev tun
+proto udp4
+remote $peer_ip 1194
+nobind
+remote-cert-tls server
+<ca>
+$(cat ca.crt)
+</ca>
+<cert>
+$(cat client.crt)
+</cert>
+<key>
+$(cat client.key)
+</key>
+PROFILE
+)
+podman exec -d "$peer" openvpn --dev tun --proto udp4 --topology subnet \
+    --server 10.74.0.0 255.255.255.0 --dh none --ca /tmp/ca.crt \
+    --cert /tmp/server.crt --key /tmp/server.key --log /tmp/server.log
+if ! ./gateway run --name "$gw" --network "$net" --vpn openvpn --config "$tmp/client.ovpn"; then
+    podman exec "$peer" cat /tmp/server.log
+    exit 1
+fi
+[[ $(request 10.74.0.1) == tunnel ]]
+podman rm -f "$gw"
 # Exercise the official userspace interfaces without contacting a provider.
 ./gateway run --name "$gw" --vpn amneziawg --config "$tmp/client.conf" --http 38080
 podman exec "$gw" awg show vpn0 public-key
