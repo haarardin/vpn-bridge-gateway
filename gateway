@@ -15,6 +15,7 @@ args=(--name "$name" --tmpfs "/run:rw,nosuid,nodev,mode=755" --cap-add NET_ADMIN
       --mount "type=bind,src=$(realpath "$config"),dst=/profile,ro")
 opts=(--vpn "$vpn" --config /profile --dns "$dns" --subnet "$subnet")
 [[ $vpn == wireguard ]] || args+=(--device /dev/net/tun)
+if [[ $vpn == wireguard || $vpn == amneziawg ]]; then args+=(--tmpfs "/etc/wireguard:rw,nosuid,nodev,mode=700"); fi
 [[ $mode == all ]] || opts+=("--$mode" "$ips")
 if [[ $socks ]]; then
     args+=(-p "$bind:$socks:1080")

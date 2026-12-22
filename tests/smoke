@@ -8,6 +8,11 @@ peer=peer-$$
 gw=gateway-$$
 net=clients-$$
 cleanup() {
+    if (( $? != 0 )); then
+        podman logs "$gw" || true
+        podman exec "$gw" ip -4 route show table all || true
+        podman exec "$gw" wg show vpn0 transfer || true
+    fi
     podman rm -f "$peer-http" "$gw" "$peer" >/dev/null 2>&1 || true
     podman network rm "$net" >/dev/null 2>&1 || true
     rm -rf "$tmp"
@@ -41,6 +46,7 @@ request() {
         wget -T 4 -qO- "http://$1:8888/"
 }
 for mode in all vpn_only allow_only; do
+    echo "Testing $mode"
     opt=()
     case $mode in
         vpn_only) opt=(--vpn_only 10.72.0.0/24) ;;
@@ -48,8 +54,10 @@ for mode in all vpn_only allow_only; do
     esac
     ./gateway run --name "$gw" --network "$net" --vpn wireguard --config "$tmp/client.conf" \
         --socks5 31080 --http 38080 "${opt[@]}"
+    echo "Testing client network"
     [[ $(request 10.72.0.1) == tunnel ]]
     for proxy in socks5h://127.0.0.1:31080 http://127.0.0.1:38080; do
+        echo "Testing $proxy"
         [[ $(curl -fsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
     done
     if [[ $mode != all ]]; then [[ $(request "$peer_ip") == tunnel ]]; fi

@@ -25,9 +25,9 @@ case $vpn in
             ip link add vpn0 type wireguard
         fi
         # Never execute wg-quick hooks from the profile.
-        awk -F= 'tolower($1) !~ /^[ \t]*(address|dns|mtu|table|preup|postup|predown|postdown|saveconfig|fwmark)[ \t]*$/ {sub(/\r$/, ""); print}' "$config" >/run/gateway/wg.conf
-        "$tool" setconf vpn0 /run/gateway/wg.conf
-        rm /run/gateway/wg.conf
+        awk -F= 'tolower($1) !~ /^[ \t]*(address|dns|mtu|table|preup|postup|predown|postdown|saveconfig|fwmark)[ \t]*$/ {sub(/\r$/, ""); print}' "$config" >/etc/wireguard/vpn0.conf
+        "$tool" setconf vpn0 /etc/wireguard/vpn0.conf
+        rm /etc/wireguard/vpn0.conf
         field() {
             awk -F= -v key="$1" '{gsub(/[ \t\r]/,""); if(tolower($1)==key){sub(/#.*/,"",$2);print $2}}' "$config"
         }
