@@ -27,6 +27,8 @@ case $vpn in
         # Never execute wg-quick hooks from the profile.
         awk -F= 'tolower($1) !~ /^[ \t]*(address|dns|mtu|table|preup|postup|predown|postdown|saveconfig|fwmark)[ \t]*$/ {sub(/\r$/, ""); print}' "$config" >/etc/wireguard/vpn0.conf
         "$tool" setconf vpn0 /etc/wireguard/vpn0.conf
+        # Kernel WireGuard may retain the inner socket owner on encapsulation.
+        "$tool" set vpn0 fwmark 43
         rm /etc/wireguard/vpn0.conf
         field() {
             awk -F= -v key="$1" '{gsub(/[ \t\r]/,""); if(tolower($1)==key){sub(/#.*/,"",$2);print $2}}' "$config"

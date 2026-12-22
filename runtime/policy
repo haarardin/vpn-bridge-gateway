@@ -25,11 +25,11 @@ table ip gateway {
     }
     chain proxy_output {
         type route hook output priority mangle; policy accept;
-        meta skuid 65534 ct direction original jump classify
+        meta mark != 43 meta skuid 65534 ct direction original jump classify
     }
     chain guard {
         type filter hook output priority filter; policy accept;
-        meta skuid 65534 ct direction original oifname { "lo", "lan0" } drop
+        meta mark != 43 meta skuid 65534 ct direction original oifname { "lo", "lan0" } drop
         meta mark 42 oifname != "vpn0" drop
     }
     chain forward {
