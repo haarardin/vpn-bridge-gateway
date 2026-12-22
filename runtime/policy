@@ -51,7 +51,7 @@ proxy_routes() {
     local -a destinations uid=(uidrange 65534-65534)
     for port in "$socks" "$http"; do
         [[ $port ]] || continue
-        ip rule add priority 110 "${uid[@]}" ipproto tcp sport "$port" lookup main
+        ip rule add priority 110 "${uid[@]}" ipproto 6 sport "$port" lookup main
     done
     case $mode in
         allow_only) matched=main ;;
