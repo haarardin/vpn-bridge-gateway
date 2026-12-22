@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+for file in gateway runtime/{start,common,policy} tests/{check,smoke}; do bash -n "$file"; done
+source runtime/common
+source runtime/policy
+base=(--vpn wireguard --config gateway --network clients)
+reject() {
+    if (parse "${base[@]}" "$@") 2>/dev/null; then
+        echo "unexpected success: $*" >&2
+        exit 1
+    fi
+}
+reject --vpn_only 1.1.1.1 --allow_only 2.2.2.2
+reject --vpn_only 1.1.1.1 --vpn_only 1.1.1.1
+reject --allow_only 1.1.1.1,
+reject --vpn_only 1.2.3.400
+reject --vpn_only 10.1.0.0/33
+reject --vpn_only '1.1.1.1 } drop'
+reject --vpn_only $'1.1.1.1\n2'
+reject --whitelist 1.1.1.1
+reject --vpn unknown
+reject --socks5 65536
+reject --http 8000 --socks5 8000
+reject --subnet 10.0.0.1/24
+reject --config /does/not/exist
+parse "${base[@]}"
+[[ $mode == all && $address == 10.253.90.2 ]]
+[[ $(rules) != *'ip daddr'* ]]
+parse "${base[@]}" --vpn_only 1.1.1.1,10.100.1.0/24
+[[ $(rules) == *'ip daddr @listed meta mark set 42'* ]]
+parse "${base[@]}" --allow_only 10.0.0.0/8
+[[ $(rules) == *'ip daddr != @listed meta mark set 42'* ]]
+for vpn in wireguard amneziawg vless openvpn; do
+    parse --vpn "$vpn" --config gateway --socks5 1080
+done
+jq -n --arg socks 1080 --arg http 8080 --arg dns 1.1.1.1 -f runtime/proxy.jq |
+    jq -e '[.inbounds[].protocol]==["socks","http"]' >/dev/null
+echo '{"outbounds":[{"protocol":"freedom"},{"protocol":"vless","streamSettings":{"security":"reality"}}]}' |
+    jq -f runtime/vless.jq | jq -e '.outbounds|length==1 and .[0].protocol=="vless"' >/dev/null
+if echo '{"protocol":"vless"}' | jq -f runtime/vless.jq 2>/dev/null; then exit 1; fi
+echo 'Argument, policy and JSON checks passed'

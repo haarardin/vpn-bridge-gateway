@@ -1,0 +1,58 @@
+die() { echo "gateway: $*" >&2; exit 2; }
+
+check_ips() {
+    local item octet
+    local -a items octets
+    [[ $1 && $1 != ,* && $1 != *, && $1 != *,,* ]] || die 'empty IP list entry'
+    IFS=, read -ra items <<< "$1"
+    for item in "${items[@]}"; do
+        [[ $item =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(/([0-9]|[12][0-9]|3[0-2]))?$ ]] || die "bad IPv4/CIDR: $item"
+        IFS=. read -ra octets <<< "${item%/*}"
+        for octet in "${octets[@]}"; do
+            [[ ($octet == 0 || $octet != 0*) && $octet -le 255 ]] || die "bad IPv4: $item"
+        done
+    done
+    [[ $1 != *$'\n'* ]] || die 'unexpected newline'
+}
+
+parse() {
+    vpn='' config='' socks='' http='' network='' mode=all ips='' name=vpn-gateway bind=127.0.0.1
+    dns=1.1.1.1 subnet=10.253.90.0/24
+    while (($#)); do
+        [[ $# -ge 2 && $2 && $2 != --* ]] || die "missing value for $1"
+        case $1 in
+            --vpn) vpn=$2 ;;
+            --config) config=$2 ;;
+            --socks5) socks=$2 ;;
+            --http) http=$2 ;;
+            --network) network=$2 ;;
+            --name) name=$2 ;;
+            --subnet) subnet=$2 ;;
+            --bind) bind=$2 ;;
+            --dns) dns=$2 ;;
+            --vpn_only|--allow_only)
+                [[ $mode == all ]] || die 'use only one vpn_only or allow_only'
+                mode=${1#--}
+                check_ips "$2"
+                ips=$2 ;;
+            *) die "unknown option: $1" ;;
+        esac
+        shift 2
+    done
+    case $vpn in amneziawg|wireguard|openvpn|vless) ;; *) die 'invalid --vpn' ;; esac
+    [[ -f $config && -r $config ]] || die 'provide a readable --config file'
+    [[ $network || $socks || $http ]] || die 'enable --network, --socks5 or --http'
+    [[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'invalid name'
+    [[ ! $network || $network =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || die 'invalid network'
+    local v
+    for v in "$socks" "$http"; do
+        [[ ! $v ]] || { [[ $v =~ ^[1-9][0-9]{0,4}$ ]] && ((v <= 65535)); } || die 'invalid port'
+    done
+    [[ ! $http || $http != "$socks" ]] || die 'proxy ports must differ'
+    for v in "$bind" "$dns" "$subnet"; do
+        check_ips "$v"
+        [[ $v != *,* ]] || die 'expected one address'
+    done
+    [[ $bind != */* && $dns != */* && $subnet == *.0/24 ]] || die 'expected IPv4 bind/DNS and /24 subnet'
+    address=${subnet%.0/24}.2
+}

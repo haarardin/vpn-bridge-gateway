@@ -1,0 +1,74 @@
+# Only forwarded client packets and locally generated proxy connections
+# participate. VPN transports and proxy responses use the main table.
+rules() {
+    local select='meta mark set 42'
+    case $mode in
+        vpn_only) select="ip daddr @listed meta mark set 42" ;;
+        allow_only) select="ip daddr != @listed meta mark set 42" ;;
+    esac
+    cat <<RULES
+table ip gateway {
+    set listed {
+        type ipv4_addr
+        flags interval
+        auto-merge
+        ${ips:+elements = { $ips }}
+    }
+    chain classify {
+        meta mark set 0
+        $select
+    }
+    chain ingress {
+        type filter hook prerouting priority mangle; policy accept;
+        iifname "lan0" jump classify
+    }
+    chain proxy_output {
+        type route hook output priority mangle; policy accept;
+        meta skuid 65534 ct direction original jump classify
+    }
+    chain guard {
+        type filter hook output priority filter; policy accept;
+        meta skuid 65534 ct direction original oifname { "lo", "lan0" } drop
+        meta mark 42 oifname != "vpn0" drop
+    }
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+        iifname "lan0" ip saddr $subnet meta mark 42 oifname "vpn0" accept
+        iifname "lan0" ip saddr $subnet meta mark 0 oifname "wan0" accept
+        iifname { "vpn0", "wan0" } oifname "lan0" ct state established,related accept
+    }
+    chain translate {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "vpn0" masquerade
+        iifname "lan0" oifname "wan0" masquerade
+    }
+}
+RULES
+}
+
+install_policy() {
+    rules | nft -f -
+    ip rule add priority 100 fwmark 42 lookup 142
+    ip route add unreachable default metric 32000 table 142
+    if [[ $network ]]; then
+        touch /run/gateway/firewall
+        local lan i
+        for ((i=0;i<300;i++)); do
+            lan=$(ip -o -4 addr show | awk -v a="$address/24" '$4==a {print $2}')
+            [[ $lan ]] && break
+            sleep .1
+        done
+        [[ $lan ]] || die 'no client interface'
+        # Use the actual interface name assigned by network connect.
+        if [[ $lan != lan0 ]]; then
+            [[ $lan =~ ^[a-zA-Z0-9_.-]+$ && $lan != wan0 ]] || die 'invalid client interface'
+            { echo 'delete table ip gateway'; rules | sed "s/\"lan0\"/\"$lan\"/g"; } | nft -f -
+        fi
+        # Netavark installs the same static route on every member, including us.
+        if ip route show default dev "$lan" | grep -q "via $address "; then
+            ip route del default via "$address" dev "$lan" metric 500
+        fi
+        ip route show default dev wan0 | grep -q default || die 'no uplink'
+
+    fi
+}

@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Linux, Podman + Netavark, curl, jq. Build the image first.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+image=localhost/vpn-bridge-gateway:local
+tmp=$(mktemp -d)
+peer=peer-$$
+gw=gateway-$$
+net=clients-$$
+cleanup() {
+    podman rm -f "$peer-http" "$gw" "$peer" >/dev/null 2>&1 || true
+    podman network rm "$net" >/dev/null 2>&1 || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+podman run -d --name "$peer" --network bridge --cap-add NET_ADMIN \
+    --entrypoint sleep "$image" infinity
+peer_ip=$(podman inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$peer")
+podman exec "$peer" bash -ec '
+    umask 077
+    wg genkey > /tmp/server
+    wg genkey > /tmp/client
+    ip link add test0 type wireguard
+    ip addr add 10.72.0.1/24 dev test0
+    wg set test0 private-key /tmp/server listen-port 51111 peer "$(wg pubkey </tmp/client)" allowed-ips 10.72.0.2/32
+    ip link set test0 up'
+cat >"$tmp/client.conf" <<PROFILE
+[Interface]
+Address = 10.72.0.2/24
+PrivateKey = $(podman exec "$peer" cat /tmp/client)
+[Peer]
+PublicKey = $(podman exec "$peer" wg show test0 public-key)
+AllowedIPs = 0.0.0.0/0
+Endpoint = $peer_ip:51111
+PROFILE
+# A private HTTP fixture served from the peer's namespace.
+podman run -d --rm --network "container:$peer" --name "$peer-http" \
+    docker.io/library/busybox:1.37 sh -c 'echo tunnel >/tmp/index.html; exec httpd -f -p 8888 -h /tmp'
+request() {
+    podman run --rm --network "$net" --http-proxy=false docker.io/library/busybox:1.37 \
+        wget -T 4 -qO- "http://$1:8888/"
+}
+for mode in all vpn_only allow_only; do
+    opt=()
+    case $mode in
+        vpn_only) opt=(--vpn_only 10.72.0.0/24) ;;
+        allow_only) opt=(--allow_only "$peer_ip") ;;
+    esac
+    ./gateway run --name "$gw" --network "$net" --vpn wireguard --config "$tmp/client.conf" \
+        --socks5 31080 --http 38080 "${opt[@]}"
+    [[ $(request 10.72.0.1) == tunnel ]]
+    for proxy in socks5h://127.0.0.1:31080 http://127.0.0.1:38080; do
+        [[ $(curl -fsS --noproxy '' --proxy "$proxy" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
+    done
+    if [[ $mode != all ]]; then [[ $(request "$peer_ip") == tunnel ]]; fi
+    # Check within one exec before the watchdog shuts down the gateway.
+    podman exec "$gw" bash -ec '
+        ip route get 10.72.0.1 mark 42 | grep -q vpn0
+        ip link del vpn0
+        ip route show table 142 | grep -q "unreachable default"
+        ! ip route get 10.72.0.1 mark 42'
+
+    podman rm -f "$gw"
+done
+echo 'Gateway smoke test passed'
