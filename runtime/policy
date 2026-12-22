@@ -1,7 +1,8 @@
 # Only forwarded client packets and locally generated proxy connections
 # participate. VPN transports and proxy responses use the main table.
 rules() {
-    local select='meta mark set 42'
+    local elements="" select='meta mark set 42'
+    if [[ $ips ]]; then elements="elements = { $ips }"; fi
     case $mode in
         vpn_only) select="ip daddr @listed meta mark set 42" ;;
         allow_only) select="ip daddr != @listed meta mark set 42" ;;
@@ -12,13 +13,13 @@ table ip gateway {
         type ipv4_addr
         flags interval
         auto-merge
-        ${ips:+elements = { $ips }}
+        $elements
     }
     chain classify {
         meta mark set 0
         $select
     }
-    chain ingress {
+    chain vpn_ingress {
         type filter hook prerouting priority mangle; policy accept;
         iifname "lan0" jump classify
     }

@@ -27,6 +27,7 @@ reject --config /does/not/exist
 parse "${base[@]}"
 [[ $mode == all && $address == 10.253.90.2 ]]
 [[ $(rules) != *'ip daddr'* ]]
+rules | awk '{n+=gsub(/{/,"")-gsub(/}/,"")} END {exit n!=0}'
 parse "${base[@]}" --vpn_only 1.1.1.1,10.100.1.0/24
 [[ $(rules) == *'ip daddr @listed meta mark set 42'* ]]
 parse "${base[@]}" --allow_only 10.0.0.0/8
