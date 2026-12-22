@@ -23,13 +23,10 @@ table ip gateway {
         type filter hook prerouting priority mangle; policy accept;
         iifname "lan0" jump classify
     }
-    chain proxy_output {
-        type route hook output priority mangle; policy accept;
-        meta mark != 43 meta skuid 65534 ct direction original jump classify
-    }
     chain guard {
         type filter hook output priority filter; policy accept;
         meta mark != 43 meta skuid 65534 ct direction original oifname { "lo", "lan0" } drop
+        meta mark != 43 meta skuid 65534 ct direction original jump classify
         meta mark 42 oifname != "vpn0" drop
     }
     chain forward {
@@ -47,10 +44,31 @@ table ip gateway {
 RULES
 }
 
+proxy_routes() {
+    # Route before connect() chooses a source address, even for /32 profiles.
+    # Listener replies keep the main route to the original client.
+    local port dest matched=142 fallback=142
+    local -a destinations uid=(uidrange 65534-65534)
+    for port in "$socks" "$http"; do
+        [[ $port ]] || continue
+        ip rule add priority 110 "${uid[@]}" ipproto tcp sport "$port" lookup main
+    done
+    case $mode in
+        allow_only) matched=main ;;
+        vpn_only) fallback=main ;;
+    esac
+    IFS=, read -ra destinations <<< "$ips"
+    for dest in "${destinations[@]}"; do
+        ip rule add priority 120 "${uid[@]}" to "$dest" lookup "$matched"
+    done
+    ip rule add priority 130 "${uid[@]}" lookup "$fallback"
+}
+
 install_policy() {
     rules | nft -f -
     ip rule add priority 100 fwmark 42 lookup 142
     ip route add unreachable default metric 32000 table 142
+    if [[ $socks || $http ]]; then proxy_routes; fi
     if [[ $network ]]; then
         touch /run/gateway/firewall
         local lan i
