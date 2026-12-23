@@ -41,10 +41,10 @@ pid=$(podman inspect --type container -f '{{.State.Pid}}' "$name")
 [[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'gateway is stopped'
 podman exec "$name" sh -ec 'test -e /run/gateway/ready && test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1' || fail 'gateway not ready'
 inside=(nsenter -t "$pid" -n)
-"${inside[@]}" nft list chain ip gateway forward | grep -q host0 || fail 'rebuild gateway with --network'
+podman exec "$name" nft list chain ip gateway forward | grep -q host0 || fail 'rebuild gateway with --network'
 for family in -4 -6; do
     rules=$(ip "$family" -j rule show)
-    jq -e --argjson p "$pref" 'all(.[]; .priority > $p or (.priority==0 and .table=="local"))' <<<"$rules" >/dev/null || fail "conflicting $family policy rules"
+    jq -e --argjson p "$pref" 'all(.[]; (.priority > $p or (.priority==0 and .table=="local")) and (.table|tostring)!="18420")' <<<"$rules" >/dev/null || fail "conflicting $family policy rules"
 done
 routes=$(ip -4 -j route show table all)
 jq -e --arg t "$table" 'all(.[]; (.table|tostring)!=$t and .dst!="10.253.92.0/30")' <<<"$routes" >/dev/null || fail 'table or subnet occupied'
@@ -52,7 +52,7 @@ mkdir -m 700 "$state" || fail 'run host-route down first'
 trap remove EXIT
 trap 'exit 1' INT TERM
 ip link add "$dev" type veth peer name host0 netns "$pid"
-ip link set "$dev" alias vpn-bridge-host
+ip link set "$dev" alias vpn-bridge-host || { ip link del "$dev"; exit 1; }
 touch "$state/link"
 ip addr add 10.253.92.1/30 dev "$dev"
 ip link set "$dev" mtu 1280 up

@@ -69,18 +69,40 @@ for mode in all vpn_only allow_only; do
         [[ $(request "$peer_ip") == tunnel ]]
         [[ $(curl -fsS --noproxy '' --proxy http://127.0.0.1:38080 --max-time 5 "http://$peer_ip:8888/") == tunnel ]]
     fi
+    if [[ $mode == vpn_only ]]; then
+        # Simulate a connected VPN subnet outside the requested list.
+        podman exec "$gw" ip route add 198.51.100.0/24 dev vpn0
+        podman exec "$gw" ip route get 198.51.100.1 uid 65534 | grep -q wan0
+        podman exec "$gw" ip route get 198.51.100.1 mark 41 | grep -q wan0
+    fi
     if [[ $mode == all ]]; then
+        wan=$(podman inspect -f '{{(index .NetworkSettings.Networks "podman").IPAddress}}' "$gw")
+        [[ $wan ]]
+        if podman exec "$peer" timeout 2 bash -c "exec 3<>/dev/tcp/$wan/1080"; then
+            echo "Loopback proxy exposed to a bridge neighbour" >&2
+            exit 1
+        fi
         echo "Testing local host routing in a disposable network namespace"
+        # shellcheck disable=SC2016
         unshare -n bash -ec '
             ip link set lo up
+            ip link add direct0 type dummy
+            ip link set direct0 up
+            ip addr add 192.0.2.1/24 dev direct0
+            ip route add default dev direct0
+            ip route get 1.1.1.1 | grep -q direct0
             ./host-route up "$1"
             trap "./host-route down" EXIT
             [[ $(curl -fsS --noproxy "*" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
+            ./host-route down
+            ip route get 1.1.1.1 | grep -q direct0
+            ./host-route up "$1"
             ip link del vpngw-host
             if ip route get 1.1.1.1; then exit 1; fi
             ./host-route down
             trap - EXIT
-            ! ip rule | grep -q 18420
+            ip route get 1.1.1.1 | grep -q direct0
+            if ip rule | grep -q 18420; then exit 1; fi
         ' bash "$gw"
     fi
     # Check within one exec before the watchdog shuts down the gateway.

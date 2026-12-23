@@ -13,7 +13,7 @@ args=(--name "$name" --tmpfs "/run:rw,nosuid,nodev,mode=755" --cap-add NET_ADMIN
       --sysctl net.ipv6.conf.all.disable_ipv6=1 --sysctl net.ipv4.conf.all.rp_filter=2
       --http-proxy=false --network bridge:interface_name=wan0
       --mount "type=bind,src=$(realpath "$config"),dst=/profile,ro")
-opts=(--vpn "$vpn" --config /profile --dns "$dns" --subnet "$subnet")
+opts=(--bind "$bind" --vpn "$vpn" --config /profile --dns "$dns" --subnet "$subnet")
 [[ $vpn == wireguard ]] || args+=(--device /dev/net/tun)
 if [[ $vpn == wireguard || $vpn == amneziawg ]]; then args+=(--tmpfs "/etc/wireguard:rw,nosuid,nodev,mode=700"); fi
 [[ $mode == all ]] || opts+=("--$mode" "$ips")
@@ -60,6 +60,7 @@ if [[ $network ]]; then
     [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'gateway not running'
     enter=()
     if (( EUID != 0 )); then enter=(podman unshare); fi
+    # shellcheck disable=SC2016
     "${enter[@]}" nsenter -t "$pid" -n sh -ec '
         [ "$(readlink /proc/self/ns/net)" != "$1" ] || exit 1
         ip link show wan0 >/dev/null
