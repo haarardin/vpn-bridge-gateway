@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Explicit opt-in. Run locally, in the network namespace to be routed.
+set -euo pipefail
+fail() { echo "host-route: $*" >&2; exit 1; }
+(( EUID == 0 )) || fail 'requires rootful Podman and root'
+dev=vpngw-host
+table=18420
+pref=80
+state=/run/vpn-bridge-host-$(stat -Lc %i /proc/self/ns/net)
+exec 9>"$state.lock"
+flock -n 9 || fail 'another operation is running'
+remove() {
+    if [[ -e $state/v4 ]]; then
+        ip -4 rule del priority "$pref" iif lo lookup "$table" || return 1
+        rm "$state/v4"
+    fi
+    if [[ -e $state/v6 ]]; then
+        ip -6 rule del priority "$pref" iif lo unreachable || return 1
+        rm "$state/v6"
+    fi
+    if [[ -e $state/block ]]; then
+        ip -4 route del unreachable default metric 32000 table "$table" || return 1
+        rm "$state/block"
+    fi
+    if [[ -e $state/link ]] && ip link show "$dev" >/dev/null 2>&1; then
+        [[ $(ip -j -d link show "$dev" | jq -r '.[0].ifalias') == vpn-bridge-host ]] || fail 'link ownership changed'
+        ip link del "$dev" || return 1
+    fi
+    rm -f "$state/link"
+    rmdir "$state"
+}
+case ${1:-} in
+    down) [[ ! -d $state ]] || remove; exit ;;
+    up) (( $# <= 2 )) || fail 'usage: host-route up [container]' ;;
+    *) fail 'usage: host-route up [container] | down' ;;
+esac
+[[ -z ${SSH_CONNECTION:-} && -z ${SSH_TTY:-} ]] || fail 'use a local console'
+name=${2:-vpn-gateway}
+[[ $name =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'bad container name'
+pid=$(podman inspect --type container -f '{{.State.Pid}}' "$name")
+[[ $pid =~ ^[1-9][0-9]*$ ]] || fail 'gateway is stopped'
+podman exec "$name" sh -ec 'test -e /run/gateway/ready && test "$(cat /proc/sys/net/ipv4/ip_forward)" = 1' || fail 'gateway not ready'
+inside=(nsenter -t "$pid" -n)
+"${inside[@]}" nft list chain ip gateway forward | grep -q host0 || fail 'rebuild gateway with --network'
+for family in -4 -6; do
+    rules=$(ip "$family" -j rule show)
+    jq -e --argjson p "$pref" 'all(.[]; .priority > $p or (.priority==0 and .table=="local"))' <<<"$rules" >/dev/null || fail "conflicting $family policy rules"
+done
+routes=$(ip -4 -j route show table all)
+jq -e --arg t "$table" 'all(.[]; (.table|tostring)!=$t and .dst!="10.253.92.0/30")' <<<"$routes" >/dev/null || fail 'table or subnet occupied'
+mkdir -m 700 "$state" || fail 'run host-route down first'
+trap remove EXIT
+trap 'exit 1' INT TERM
+ip link add "$dev" type veth peer name host0 netns "$pid"
+ip link set "$dev" alias vpn-bridge-host
+touch "$state/link"
+ip addr add 10.253.92.1/30 dev "$dev"
+ip link set "$dev" mtu 1280 up
+"${inside[@]}" ip addr add 10.253.92.2/30 dev host0
+"${inside[@]}" ip link set host0 mtu 1280 up
+ip -4 route add unreachable default metric 32000 table "$table"
+touch "$state/block"
+ip -4 route add default via 10.253.92.2 dev "$dev" src 10.253.92.1 metric 10 table "$table"
+ip -6 rule add priority "$pref" iif lo unreachable
+touch "$state/v6"
+ip -4 rule add priority "$pref" iif lo lookup "$table"
+touch "$state/v4"
+ip -4 route get 1.1.1.1 | grep -q "dev $dev" || fail 'unexpected route'
+trap - EXIT
+echo 'Local IPv4 routed to gateway. External IPv6 blocked. Undo with sudo ./host-route down'

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for file in gateway runtime/{start,common,policy} tests/{check,smoke}; do bash -n "$file"; done
+for file in host-route gateway runtime/{start,common,policy} tests/{check,smoke}; do bash -n "$file"; done
 source runtime/common
 source runtime/policy
 base=(--vpn wireguard --config gateway --network clients)

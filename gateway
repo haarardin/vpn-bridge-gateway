@@ -34,7 +34,7 @@ if [[ $network ]]; then
         podman network create --internal --disable-dns --label "$label" --subnet "$subnet" \
             --route "0.0.0.0/0,$address,500" "$network" >/dev/null
     fi
-    args+=(--sysctl net.ipv4.ip_forward=1)
+    args+=(--sysctl net.ipv4.ip_forward=0)
     opts+=(--network "$network")
 fi
 cid=$(podman run -d "${args[@]}" "$image" "${opts[@]}")
@@ -54,6 +54,18 @@ wait_file() {
 }
 if [[ $network ]]; then
     wait_file /run/gateway/firewall
+    # A container restart must default to no forwarding. Enable it only
+    # inside this gateway's network namespace after nftables is ready.
+    pid=$(podman inspect --format '{{.State.Pid}}' "$cid")
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'gateway not running'
+    enter=()
+    if (( EUID != 0 )); then enter=(podman unshare); fi
+    "${enter[@]}" nsenter -t "$pid" -n sh -ec '
+        [ "$(readlink /proc/self/ns/net)" != "$1" ] || exit 1
+        ip link show wan0 >/dev/null
+        echo 1 >/proc/sys/net/ipv4/ip_forward
+        echo 2 >/proc/sys/net/ipv4/conf/all/rp_filter
+    ' sh "$(readlink /proc/self/ns/net)"
     podman network connect --ip "$address" "$network" "$cid"
 fi
 wait_file /run/gateway/ready

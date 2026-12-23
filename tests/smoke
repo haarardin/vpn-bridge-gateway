@@ -69,6 +69,20 @@ for mode in all vpn_only allow_only; do
         [[ $(request "$peer_ip") == tunnel ]]
         [[ $(curl -fsS --noproxy '' --proxy http://127.0.0.1:38080 --max-time 5 "http://$peer_ip:8888/") == tunnel ]]
     fi
+    if [[ $mode == all ]]; then
+        echo "Testing local host routing in a disposable network namespace"
+        unshare -n bash -ec '
+            ip link set lo up
+            ./host-route up "$1"
+            trap "./host-route down" EXIT
+            [[ $(curl -fsS --noproxy "*" --max-time 5 http://10.72.0.1:8888/) == tunnel ]]
+            ip link del vpngw-host
+            if ip route get 1.1.1.1; then exit 1; fi
+            ./host-route down
+            trap - EXIT
+            ! ip rule | grep -q 18420
+        ' bash "$gw"
+    fi
     # Check within one exec before the watchdog shuts down the gateway.
     podman exec "$gw" bash -ec '
         ip route get 10.72.0.1 mark 42 | grep -q vpn0

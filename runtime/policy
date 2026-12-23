@@ -16,12 +16,12 @@ table ip gateway {
         $elements
     }
     chain classify {
-        meta mark set 0
+        meta mark set 41
         $select
     }
     chain vpn_ingress {
         type filter hook prerouting priority mangle; policy accept;
-        iifname "lan0" jump classify
+        iifname { "lan0", "host0" } jump classify
     }
     chain guard {
         type filter hook output priority filter; policy accept;
@@ -31,14 +31,16 @@ table ip gateway {
     }
     chain forward {
         type filter hook forward priority filter; policy drop;
+        iifname "host0" ip saddr 10.253.92.1 meta mark 42 oifname "vpn0" accept
+        iifname "host0" ip saddr 10.253.92.1 meta mark 41 oifname "wan0" accept
         iifname "lan0" ip saddr $subnet meta mark 42 oifname "vpn0" accept
-        iifname "lan0" ip saddr $subnet meta mark 0 oifname "wan0" accept
-        iifname { "vpn0", "wan0" } oifname "lan0" ct state established,related accept
+        iifname "lan0" ip saddr $subnet meta mark 41 oifname "wan0" accept
+        iifname { "vpn0", "wan0" } oifname { "lan0", "host0" } ct state established,related accept
     }
     chain translate {
         type nat hook postrouting priority srcnat; policy accept;
         oifname "vpn0" masquerade
-        iifname "lan0" oifname "wan0" masquerade
+        iifname { "lan0", "host0" } oifname "wan0" masquerade
     }
 }
 RULES
@@ -54,8 +56,8 @@ proxy_routes() {
         ip rule add priority 110 "${uid[@]}" ipproto 6 sport "$port" lookup main
     done
     case $mode in
-        allow_only) matched=main ;;
-        vpn_only) fallback=main ;;
+        allow_only) matched=143 ;;
+        vpn_only) fallback=143 ;;
     esac
     IFS=, read -ra destinations <<< "$ips"
     for dest in "${destinations[@]}"; do
@@ -66,6 +68,19 @@ proxy_routes() {
 
 install_policy() {
     rules | nft -f -
+    # Snapshot the uplink before the VPN adds connected routes to main.
+    local route
+    local -a fields
+    while read -r route; do
+        [[ $route == default* ]] && continue
+        read -ra fields <<< "$route"
+        ip route add table 143 "${fields[@]}"
+    done < <(ip -4 route show dev wan0 | sed 's/$/ dev wan0/')
+    local via
+    via=$(ip -4 route show default dev wan0 | awk 'NR==1 {print $3}')
+    [[ $via ]] || die 'missing WAN gateway'
+    ip route add default via "$via" dev wan0 table 143
+    ip rule add priority 99 fwmark 41 lookup 143
     ip rule add priority 100 fwmark 42 lookup 142
     ip route add unreachable default metric 32000 table 142
     if [[ $socks || $http ]]; then proxy_routes; fi
