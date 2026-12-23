@@ -41,3 +41,11 @@ echo '{"outbounds":[{"protocol":"freedom"},{"protocol":"vless","streamSettings":
     jq -f runtime/vless.jq | jq -e '.outbounds|length==1 and .[0].protocol=="vless"' >/dev/null
 if echo '{"protocol":"vless"}' | jq -f runtime/vless.jq 2>/dev/null; then exit 1; fi
 echo 'Argument, policy and JSON checks passed'
+
+# Compare parser case labels, including combined alternatives, with the flag table.
+parsed_flags=$(sed -nE 's/^[[:space:]]*(--[[:alnum:]_|-]+)\).*/\1/p' runtime/common | tr '|' '\n' | sort)
+documented_flags=$(awk -F'`' '/^## / {active=($0=="## Флаги gateway run")} active && /^\| `--/ {print $2}' README.md | sort)
+[[ -n $parsed_flags ]]
+diff -u <(echo "$parsed_flags") <(echo "$documented_flags")
+awk '/^```bash$/ {code=1; next} /^```$/ {code=0; next} code {print} END {exit code}' README.md | bash -n
+echo 'README flag table and Bash syntax checks passed'
