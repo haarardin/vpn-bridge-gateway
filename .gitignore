@@ -1,0 +1,7 @@
+*.conf
+*.ovpn
+*.key
+*.pem
+*.json
+.env
+secrets/
